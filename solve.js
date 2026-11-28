@@ -26,8 +26,11 @@ const CONTEXT = 3;
 const KEEP = '=';
 const DELETE = '-';
 const INSERT = '+';
-/** No path on a diagonal (x is always >= -1, so -2 is never a real x). */
-const UNDEF = -2;
+/** No path on a diagonal: a sentinel larger than any real x (real x is at most
+ * N-1, and N, M < 2^29 for any realistic input), so the bound checks
+ * (px+1 < N, qx-k < M) subsume the UNDEF test: a sentinel predecessor always
+ * fails its bound check. */
+const UNDEF = 1 << 30;
 
 /** A text's lines, each with its "\n" (the last one without, when the text does not end in one). */
 function tokenize(text, intern, strs, ids) {
@@ -69,11 +72,11 @@ function pick(prev, ki, k, N, M) {
   let xIns = -2;
   if (ki > 0) {
     const px = prev[ki - 1];
-    if (px !== UNDEF && px + 1 < N) { canDel = true; xDel = px + 1; }
+    if (px + 1 < N) { canDel = true; xDel = px + 1; }
   }
   if (ki < prev.length) {
     const px = prev[ki];
-    if (px !== UNDEF && px - k < M) { canIns = true; xIns = px; }
+    if (px - k < M) { canIns = true; xIns = px; }
   }
   if (!canDel && !canIns) return -1;
   if (canDel && (!canIns || xDel >= xIns)) return 1;
@@ -111,32 +114,25 @@ function myersRuns(a, a0, a1, b, b0, b1) {
       V = new Int32Array(d + 1);
       trace.push(V);
       const prev = trace[d - 1];
+      const plen = prev.length; // == d
+      // prev[ki] is carried forward as the next step's prev[ki-1], so each
+      // level is read once; the load is guarded (ki < plen) so the JIT keeps
+      // the typed-array access in bounds.
+      let px = UNDEF; // prev[ki-1] for the current ki; none at ki = 0
       for (let ki = 0; ki <= d; ki++) {
         const k = ki * 2 - d;
-        // Inlined `pick` (the forward loop is the hot path: ~7M steps a
-        // case, and the snake almost never runs, so every call and every
-        // precomputed bound here is pure overhead).
+        const qx = ki < plen ? prev[ki] : UNDEF;
         let xx;
-        if (ki > 0) {
-          const px = prev[ki - 1];
-          if (px !== UNDEF && px + 1 < N) {
-            const xDel = px + 1;
-            if (ki >= prev.length) { xx = xDel; }
-            else {
-              const qx = prev[ki];
-              if (qx === UNDEF || qx - k >= M || xDel >= qx) xx = xDel;
-              else xx = qx;
-            }
-          } else if (ki < prev.length) {
-            const qx = prev[ki];
-            if (qx !== UNDEF && qx - k < M) xx = qx;
-            else { V[ki] = UNDEF; continue; }
-          } else { V[ki] = UNDEF; continue; }
-        } else if (ki < prev.length) {
-          const qx = prev[ki];
-          if (qx !== UNDEF && qx - k < M) xx = qx;
-          else { V[ki] = UNDEF; continue; }
-        } else { V[ki] = UNDEF; continue; }
+        if (px + 1 < N) {
+          const xDel = px + 1;
+          xx = (qx - k < M && qx > xDel) ? qx : xDel;
+        } else if (qx - k < M) {
+          xx = qx;
+        } else {
+          V[ki] = UNDEF;
+          px = qx;
+          continue;
+        }
         // The snake: try the first line directly; only compute its bound
         // when it matches (it almost never does on these cases).
         const inBounds = nLeM
@@ -149,9 +145,10 @@ function myersRuns(a, a0, a1, b, b0, b1) {
         }
         V[ki] = xx;
         if (xx + 1 >= N && xx - k + 1 >= M) { D = d; K = k; break outer; }
+        px = qx;
       }
     }
-  } else {
+    } else {
     D = 0;
     K = 0;
   }

@@ -1,4 +1,4 @@
-# Diff Speed — v1 (diff-speed-01-run-20261126)
+# Diff Speed — v2 (diff-speed-01-run-20261126)
 
 [![make.fun · diff-speed-01-run-20261126](https://make.fun/badge/diff-speed-01-run-20261126.svg)](https://make.fun/bounty/diff-speed-01-run-20261126?utm_source=github&utm_medium=readme&utm_campaign=diff-speed-01-run-20261126)
 [![rank](https://make.fun/badge/diff-speed-01-run-20261126/rommya85/diff-speed-01-run-20261126/rank.svg)](https://make.fun/bounty/diff-speed-01-run-20261126/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=diff-speed-01-run-20261126)
@@ -9,30 +9,34 @@ A faster drop-in for make.fun's own makefun-diff 1.0.0, for the make.fun bounty
 `run(input)` returns makefun-diff's exact patch of `{ old, new }` as one JSON
 string, on every case — same algorithm, faster bookkeeping.
 
-## v1 — V-array Myers + line interning (practice: ~3.3× CPU vs the house baseline)
+## v2 — tighter Myers hot loop (practice: ~3.6× CPU vs the house baseline, ~1.17× faster than v1)
 
-The reference spends ~76% of its CPU in its Myers search, allocating a linked
-path object per `(d, k)` step (plus ~9% in GC from the churn). v1 runs the
-same search — same diagonal order, same can-remove/can-add guards, same
-deletion-wins tie-break, same snakes, same first path to both ends — but:
+v1 already ran the same search — same diagonal order, same can-remove/can-add
+guards, same deletion-wins tie-break, same snakes, same first path to both
+ends — with V-array Myers + line interning (practice: 3.33× vs baseline).
+Profiling showed the remaining cost is the `(d, k)` loop itself (~7.2M steps
+a case, the snakes almost never running), so v2 changes exactly one thing,
+the hot loop:
 
-- lines are interned to small integer ids (one `Map` per case), so the hot
-  loop compares integers instead of strings;
-- the search keeps furthest-x per diagonal in typed arrays with a compact
-  trace and reconstructs the script by backtracking, instead of allocating
-  a path object per step (one shared `pick` helper, so the forward search
-  and the backtrack can never disagree);
-- the tokenizer is a single `indexOf` pass producing slices;
-- index ranges replace sliced copies of the middle region.
+- the "no path" marker is now a sentinel (`1 << 30`, larger than any real x),
+  so the bound checks (`px+1 < N`, `qx-k < M`) subsume the UNDEF tests and
+  two predictable branches per step disappear;
+- `prev[ki]` is carried forward as the next step's `prev[ki-1]`, so each
+  trace level is read once instead of twice (the load is guarded, `ki <
+  plen`, so the JIT keeps the typed-array access in bounds).
 
-Measured on the practice set (median CPU, 9 runs): **reference 1,393 ms →
-v1 418 ms, 3.33×**. Three freshly drawn generator sets (12 cases, different
-seeds): **2.89×–3.02×**, all outputs identical. Correctness: 2,288 cases
-checked byte-identical to makefun-diff 1.0.0 (practice set + 12 fresh
-generator cases + 53 hand-written edge cases + 1,910 fuzz cases across 6
-seeds, including CRLF, bare endings, unicode, surrogates, empty texts,
-all-identical / all-different / repeated-run texts, moved blocks and swaps)
-— 0 differences.
+Measured on the practice set + 5 freshly drawn generator sets (median CPU,
+interleaved A/B in one process, 4 rounds of 9–21 runs): **v2 is 1.02×–1.28×
+faster than v1 per set (mean ~1.17×), i.e. ~3.6×–3.8× vs the house baseline**
+(v1: 3.33×). Two rejected variants, measured not guessed: a flat single-array
+trace was 0.65×–0.81× of v1 (slower — the big allocation's zero-fill costs
+more than the per-level allocations save), and an unguarded carry (out-of-
+bounds `prev[ki+1]` read) was 0.87×–1.03× of v1. Correctness: 2,546 cases
+checked byte-identical to makefun-diff 1.0.0 (practice set + 20 fresh
+generator cases from 5 unseen seeds + 53 hand-written edge cases + 2,160
+fuzz cases across 6 seeds, including CRLF, bare endings, unicode,
+surrogates, empty texts, all-identical / all-different / repeated-run
+texts, moved blocks and swaps) — 0 differences.
 
 ## Run
 
